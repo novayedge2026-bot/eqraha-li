@@ -182,6 +182,14 @@ textarea.edit-text{width:100%;font-family:"Amiri",serif;font-size:15.5px;line-he
 }
 .local-note b{display:block;font-size:13px;margin-bottom:2px;color:#8A5A10}
 
+.card.manual{border-color:rgba(30,107,88,.5);background:var(--green-soft)}
+.card.manual h3{color:var(--green)}
+.manual-hint{font-size:12.5px;color:#2C5548;margin:0 0 10px;line-height:1.6}
+.manual-row{display:flex;align-items:center;gap:9px;margin-bottom:8px}
+.manual-row label{font-size:12.5px;font-weight:800;color:#2C5548;flex:0 0 88px}
+.manual-input{flex:1;font-family:inherit;font-size:14px;padding:10px;border:1.5px solid rgba(30,107,88,.45);border-radius:9px;background:#fff;color:var(--ink);font-variant-numeric:tabular-nums}
+.mini-btn.wide{width:100%;text-align:center;padding:11px;font-size:13.5px}
+
 </style>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23171A20'/%3E%3Cpath d='M18 20h20l8 8v16H18z' fill='%23F7F1E6'/%3E%3Cpath d='M24 30h16M24 36h10' stroke='%23171A20' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
@@ -321,20 +329,50 @@ textarea.edit-text{width:100%;font-family:"Amiri",serif;font-size:15.5px;line-he
     return best.score >= 2 ? best.id : 'other';
   }
 
+  // رقم مقبول = أرقام (عربي-هندي أو لاتيني) مع فاصلة/نقطة عشرية اختيارية، من غير حروف مخلوطة
+  function cleanNumber(tok) {
+    const t = String(tok).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+      .replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+      .replace(/[\u200e\u200f\s]/g, '')
+      .replace(/[,،]/g, '.');
+    if (!/^\d{1,9}(\.\d{1,2})?$/.test(t)) return null;   // فيه حروف أو رموز غريبة → مش رقم موثوق
+    return t;
+  }
   function extractAmounts(text) {
     const out = [];
-    const re = /(\d[\d.,]{0,12})\s*(جنيه|ج\.?\s?م|LE|EGP)/g;
+    const re = /([^\s]{1,14})\s*(جنيه|ج\.?\s?م|LE|EGP)/g;
     let m;
-    while ((m = re.exec(text))) out.push({ value: m[1].replace(/,/g, ''), unit: 'جنيه' });
+    while ((m = re.exec(text))) {
+      const raw = m[1];
+      const val = cleanNumber(raw);
+      out.push({ value: val, raw, unit: 'جنيه', plausible: !!val });
+    }
     return out;
   }
   function extractDates(text) {
     const out = [];
-    const re1 = /(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(\d{2,4})/g;
+    const push = (d, mo, y, raw) => {
+      d = +d; mo = +mo; y = +y;
+      if (y < 100) y += 2000;
+      if (!(d >= 1 && d <= 31 && mo >= 1 && mo <= 12 && y >= 2000 && y <= 2100)) return;
+      const iso = `${String(d).padStart(2, '0')}/${String(mo).padStart(2, '0')}/${y}`;
+      if (!out.includes(iso)) out.push(iso);
+    };
     let m;
-    while ((m = re1.exec(text))) out.push(`${m[1]}/${m[2]}/${m[3]}`);
-    const re2 = /(\d{1,2})\s+(يناير|فبراير|مارس|ابريل|أبريل|مايو|يونيو|يوليو|اغسطس|أغسطس|سبتمبر|اكتوبر|أكتوبر|نوفمبر|ديسمبر)\s*(\d{4})?/g;
-    while ((m = re2.exec(text))) out.push(`${m[1]} ${m[2]}${m[3] ? ' ' + m[3] : ''}`);
+    const re1 = /(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(\d{4}|\d{2})/g;
+    while ((m = re1.exec(text))) push(m[1], m[2], m[3], m[0]);
+    const re2 = /(\d{4})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})/g;
+    while ((m = re2.exec(text))) push(m[3], m[2], m[1], m[0]);
+    const re3 = /(\d{1,2})\s+(يناير|فبراير|مارس|ابريل|أبريل|مايو|يونيو|يوليو|اغسطس|أغسطس|سبتمبر|اكتوبر|أكتوبر|نوفمبر|ديسمبر)\s*(\d{4})?/g;
+    while ((m = re3.exec(text))) {
+      const idx = MONTHS.findIndex(x => m[2].includes(x));
+      if (idx < 0) continue;
+      if (m[3]) push(m[1], idx + 1, m[3], m[0]);
+      else {
+        const short = `${+m[1]} ${m[2]}`;                    // من غير سنة مخترعة
+        if (!out.includes(short)) out.push(short);
+      }
+    }
     return out;
   }
   function extractPhones(text) {
@@ -360,10 +398,23 @@ textarea.edit-text{width:100%;font-family:"Amiri",serif;font-size:15.5px;line-he
 
   function buildResult(text, type) {
     const lines = text.split(/\n+/).map(l => l.trim()).filter(l => l.length > 1);
-    const amounts = extractAmounts(text);
+    const allAmounts = extractAmounts(text);
+    const amounts = allAmounts.filter(a => a.plausible);
+    const badAmounts = allAmounts.filter(a => !a.plausible);
     const dates = extractDates(text);
     const phones = extractPhones(text);
-    const biggest = amounts.length ? amounts.reduce((a, b) => (+a.value > +b.value ? a : b)) : null;
+    // لو في سطر فيه «المستحق / الإجمالي» خد الرقم اللي فيه، الأولوية له على أكبر رقم في الصفحة
+    let dueAmount = null;
+    for (const line of lines) {
+      if (!/(المستحق|الاجمالي|الإجمالي|المطلوب دفعه|المدفوع)/.test(line)) continue;
+      const toks = line.split(/\s+/);
+      for (const tk of toks) {
+        const v = cleanNumber(tk);
+        if (v && +v > 0) { dueAmount = { value: v, raw: tk, unit: 'جنيه', plausible: true }; break; }
+      }
+      if (dueAmount) break;
+    }
+    const biggest = dueAmount || (amounts.length ? amounts.reduce((a, b) => (+a.value > +b.value ? a : b)) : null);
 
     const fields = [];
     if (biggest) fields.push({ label: 'أكبر مبلغ مقروء', value: biggest.value + ' جنيه', confidence: 'low' });
@@ -438,7 +489,8 @@ textarea.edit-text{width:100%;font-family:"Amiri",serif;font-size:15.5px;line-he
       fields,
       warnings: [],
       unclear: ['القراءة الأولية دي مش مضمونة ١٠٠٪ — الأرقام والتواريخ تحديداً محتاجة تتأكد منها من الورقة نفسها.']
-        .concat(type === 'utility_bill' && !dates.length ? ['تاريخ الاستحقاق مش مقروء في الصورة — بص عليه في الورقة.'] : []),
+        .concat(badAmounts.length ? ['في ' + badAmounts.length + ' رقم جنب كلمة «جنيه» طلع مش مقروء (زي «' + String(badAmounts[0].raw).slice(0, 12) + '») — اكتبه بإيدك تحت.'] : [])
+        .concat(type === 'utility_bill' && !dates.length ? ['تاريخ الاستحقاق مش مقروء في الصورة — بص عليه في الورقة واكتبه تحت.'] : []),
       local: true,
     };
   }
@@ -771,6 +823,20 @@ textarea.edit-text{width:100%;font-family:"Amiri",serif;font-size:15.5px;line-he
       ]));
     }
 
+    // إدخال يدوي (للمسار المحلي اللي أرقامه مش موثوقة)
+    if (d.local) {
+      const amtIn = el('input', { id: 'mAmount', class: 'manual-input', inputmode: 'decimal', placeholder: 'مثال: 187.50' });
+      const dateIn = el('input', { id: 'mDate', class: 'manual-input', inputmode: 'numeric', placeholder: 'مثال: 15/1/2027' });
+      const go = el('button', { class: 'mini-btn wide', onclick: () => applyManual(d, amtIn.value, dateIn.value) }, 'ظبّط المطلوب منك');
+      root.appendChild(el('section', { class: 'card manual' }, [
+        el('h3', {}, [el('span', { class: 'ico', text: '✍' }), 'اكتب اللي شايفه بإيدك']),
+        el('p', { class: 'manual-hint', text: 'الأرقام في المسار المحلي مش مضمونة. اكتب المبلغ والتاريخ من الورقة، وأنا أجهّز المطلوب منك صح.' }),
+        el('div', { class: 'manual-row' }, [el('label', { text: 'المبلغ (جنيه)' }), amtIn]),
+        el('div', { class: 'manual-row' }, [el('label', { text: 'آخر ميعاد' }), dateIn]),
+        go,
+      ]));
+    }
+
     // actions
     const actsRow = el('div', { class: 'result-actions' }, [
       el('button', { class: 'act-btn', onclick: () => speak(d) }, [
@@ -782,6 +848,28 @@ textarea.edit-text{width:100%;font-family:"Amiri",serif;font-size:15.5px;line-he
       el('button', { class: 'act-btn primary', onclick: () => openPicker() }, 'صوّر ورقة تانية'),
     ]);
     root.appendChild(actsRow);
+  }
+
+  function applyManual(d, amountRaw, dateRaw) {
+    const amount = String(amountRaw || '').trim();
+    const dateRawS = String(dateRaw || '').trim();
+    const when = dateRawS ? (parseDateAny(dateRawS) ? dateRawS : null) : null;
+    if (dateRawS && !when) { toast('التاريخ مش مفهوم — اكتبه زي 15/1/2027'); return; }
+    if (!amount && !when) { toast('اكتب المبلغ أو التاريخ الأول'); return; }
+    const newActions = [];
+    if (amount) {
+      newActions.push({ what: 'ادفع ' + amount + ' جنيه', amount: amount + ' جنيه', when: when || null, priority: 'now' });
+    } else {
+      newActions.push({ what: 'خلّص الورقة دي قبل الميعاد', when: when || null, priority: 'now' });
+    }
+    d.actions = [...newActions, ...(d.actions || [])].slice(0, 8);
+    const extra = [];
+    if (amount) extra.push({ label: 'المبلغ (كتبته بإيدك)', value: amount + ' جنيه', confidence: 'high' });
+    if (when) extra.push({ label: 'آخر ميعاد (كتبته بإيدك)', value: when, confidence: 'high' });
+    d.fields = [...extra, ...(d.fields || [])].slice(0, 12);
+    d.manual = true;
+    renderResult(d);
+    toast('تمام — المطلوب منك اتظبط');
   }
 
   function editTextFlow(d) {
