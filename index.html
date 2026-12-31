@@ -44,8 +44,8 @@ body{
 /* ---------- top ---------- */
 .topbar{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:20px 0 6px}
 .brand{display:flex;flex-direction:column;gap:2px}
-.brand-mark{font-weight:900;font-size:23px;letter-spacing:-.3px;position:relative;display:inline-block}
-.brand-mark::after{content:"";position:absolute;right:0;left:-4px;bottom:2px;height:7px;background:rgba(232,180,74,.55);z-index:-1;border-radius:2px}
+.brand-mark{font-weight:900;font-size:23px;letter-spacing:-.3px;display:inline-block;padding-bottom:3px;background-image:linear-gradient(rgba(232,180,74,.6),rgba(232,180,74,.6));background-repeat:no-repeat;background-size:100% 8px;background-position:0 92%}
+
 .brand-sub{font-size:12.5px;color:var(--ink-soft);font-weight:600}
 .icon-btn{background:var(--card);border:1.6px solid var(--line);border-radius:12px;width:42px;height:42px;display:grid;place-items:center;color:var(--ink);box-shadow:var(--shadow-sm);cursor:pointer}
 .icon-btn:active{transform:translate(1px,1px);box-shadow:none}
@@ -345,45 +345,82 @@ textarea.edit-text{width:100%;font-family:"Amiri",serif;font-size:15.5px;line-he
     return out;
   }
 
+  function uniqBy(arr, key) {
+    const seen = new Set(); const out = [];
+    for (const x of arr) { const k = key(x); if (seen.has(k)) continue; seen.add(k); out.push(x); }
+    return out;
+  }
+
+  const FORM = /(قرص|اقراص|أقراص|كبسول|شراب|مرهم|قطر|قطره|قطرة|امبول|أمبول|لبوس|بخاخ|كريم|لبن|حليب|فيتامين)/;
+  const DOSE = /(كل|مرة|مرات|لمدة|ساعه|ساعة|يوم|ايام|أيام|اسبوع|أسبوع|قبل|بعد|صباح|مساء|ملعقه|ملعقة|واحده|واحدة|يوميا|يومياً)/;
+  const TASK = /(اكتب|حل|ارسم|ابحث|راجع|ذاكر|اقرا|اقرأ|اكمل|أكمل|ترجم|احفظ|اذكر|عدد)/;
+  const DUE = /(تسليم|موعد|امتحان|اخر ميعاد|آخر ميعاد|استحقاق)/;
+
+  function stripLead(s) { return s.replace(/^[\s\u200e\u200f\u061c\-–—•*\.\)\(\[\]؛|؟!"'٠-٩0-9]{1,8}\s*/, '').trim(); }
+
   function buildResult(text, type) {
-    const lines = text.split(/\n+/).map(l => l.trim()).filter(Boolean);
+    const lines = text.split(/\n+/).map(l => l.trim()).filter(l => l.length > 1);
     const amounts = extractAmounts(text);
     const dates = extractDates(text);
     const phones = extractPhones(text);
+    const biggest = amounts.length ? amounts.reduce((a, b) => (+a.value > +b.value ? a : b)) : null;
+
     const fields = [];
-    amounts.slice(0, 5).forEach((a, i) => fields.push({ label: 'مبلغ ' + (i + 1), value: a.value + ' جنيه', confidence: 'low' }));
-    dates.slice(0, 5).forEach((d, i) => fields.push({ label: 'تاريخ ' + (i + 1), value: d, confidence: 'low' }));
+    if (biggest) fields.push({ label: 'أكبر مبلغ مقروء', value: biggest.value + ' جنيه', confidence: 'low' });
+    amounts.filter(a => a !== biggest).slice(0, 3).forEach((a, i) => fields.push({ label: 'مبلغ ' + (i + 2), value: a.value + ' جنيه', confidence: 'low' }));
+    dates.slice(0, 4).forEach((d, i) => fields.push({ label: 'تاريخ ' + (i + 1), value: d, confidence: 'low' }));
     if (phones.length) fields.push({ label: 'تليفون', value: phones[0], confidence: 'low' });
 
     const actions = [];
-    if (type === 'utility_bill' && amounts.length) {
-      const biggest = amounts.reduce((a, b) => (+a.value > +b.value ? a : b));
+    if (type === 'prescription') {
+      const meds = [];
+      for (const raw of lines) {
+        const l = raw;
+        if (!FORM.test(l)) continue;
+        const looksLikeDose = DOSE.test(l) && !/\d+\s*(ملجم|مجم|جم|mg)/i.test(l);
+        if (looksLikeDose) {
+          if (meds.length) meds[meds.length - 1].dose = meds[meds.length - 1].dose ? meds[meds.length - 1].dose + ' — ' + stripLead(l) : stripLead(l);
+          continue;
+        }
+        meds.push({ name: stripLead(l).slice(0, 70), dose: '' });
+      }
+      uniqBy(meds, m => m.name).slice(0, 6).forEach(m => {
+        actions.push({ what: 'هات من الصيدلية: ' + m.name, when: m.dose || null, amount: null, priority: 'soon' });
+      });
+      if (!actions.length) actions.push({ what: 'الورقة شكلها روشتة — اقرا أسماء الأدوية من الصورة وروح الصيدلية', when: null, amount: null, priority: 'soon' });
+    } else if (type === 'utility_bill') {
       actions.push({
-        what: 'اتأكد من المبلغ وادفع الفاتورة',
-        amount: biggest.value + ' جنيه',
-        when: dates.length ? 'قبل ' + dates[dates.length - 1] : null,
+        what: 'اتأكد من المبلغ اللي في الورقة وادفع الفاتورة',
+        amount: biggest ? biggest.value + ' جنيه' : null,
+        when: dates.length ? dates[dates.length - 1] : null,
         priority: 'soon',
       });
-    } else if (type === 'prescription') {
-      const meds = lines.filter(l => /(قرص|كبسول|شراب|مرهم|قطر|امبول|لبوس|بخاخ)/.test(l)).slice(0, 5);
-      meds.forEach(m => actions.push({ what: 'هات من الصيدلية: ' + m.slice(0, 60), when: null, amount: null, priority: 'soon' }));
+      actions.push({ what: 'احتفظ بالإيصال بعد الدفع لحد ما تتأكد إن السداد اتسجل', when: null, amount: null, priority: 'later' });
     } else if (type === 'school_paper') {
-      const hw = lines.filter(l => /(واجب|حل|اكتب|ارسم|ابحث|راجع)/.test(l)).slice(0, 5);
-      hw.forEach(h => actions.push({ what: h.slice(0, 90), when: null, amount: null, priority: 'soon' }));
-      const due = lines.find(l => /(تسليم|موعد|امتحان)/.test(l));
-      if (due) actions.push({ what: due.slice(0, 90), when: null, amount: null, priority: 'now' });
-    } else if (type === 'receipt' && amounts.length) {
-      const total = amounts.reduce((a, b) => (+a.value > +b.value ? a : b));
-      actions.push({ what: 'خد الإيصال ده — ده إثبات الدفع', amount: total.value + ' جنيه', when: null, priority: 'later' });
-    }
-    if (!actions.length && dates.length) {
-      actions.push({ what: 'الورقة فيها تاريخ مهم — راجعه', when: dates[0], amount: null, priority: 'soon' });
+      const tasks = uniqBy(lines.filter(l => TASK.test(l)).map(l => stripLead(l).slice(0, 100)), x => x);
+      tasks.slice(0, 6).forEach(t => actions.push({ what: t, when: null, amount: null, priority: 'soon' }));
+      const dueLine = lines.find(l => /(تسليم|موعد)/.test(l));
+      if (dueLine) actions.push({ what: 'سلّم الواجب في الميعاد', when: stripLead(dueLine).slice(0, 60), amount: null, priority: 'now' });
+      const examLine = lines.find(l => /امتحان/.test(l));
+      if (examLine) actions.push({ what: 'استعد للامتحان', when: stripLead(examLine).slice(0, 60), amount: null, priority: 'soon' });
+      if (!actions.length) actions.push({ what: 'الورقة من المدرسة — راجع المطلوب فيها من الصورة', when: null, amount: null, priority: 'soon' });
+    } else if (type === 'receipt') {
+      actions.push({ what: 'خد الإيصال ده — ده إثبات الدفع بتاعك', amount: biggest ? biggest.value + ' جنيه' : null, when: null, priority: 'later' });
+    } else if (type === 'contract') {
+      actions.push({ what: 'راجع مدة العقد والمبلغ قبل ما تمضي', amount: biggest ? biggest.value + ' جنيه' : null, when: dates[0] || null, priority: 'soon' });
+    } else {
+      if (dates.length) actions.push({ what: 'في تاريخ مهم في الورقة — راجعه', when: dates[0], amount: null, priority: 'soon' });
+      if (biggest) actions.push({ what: 'في مبلغ في الورقة — راجعه', amount: biggest.value + ' جنيه', when: null, priority: 'soon' });
     }
 
-    const summary = [];
-    summary.push(`دي ${LABEL[type] || 'ورقة'}.`);
-    if (amounts.length) summary.push(`فيها ${amounts.length} مبلغ، وأكبر واحد ${amounts.reduce((a, b) => (+a.value > +b.value ? a : b)).value} جنيه.`);
-    if (dates.length) summary.push(`وفيها ${dates.length} تاريخ، أقربهم ${dates[0]}.`);
+    const summary = [`دي ${LABEL[type] || 'ورقة'}.`];
+    if (type === 'school_paper') {
+      const n = lines.filter(l => TASK.test(l)).length;
+      if (n) summary.push(`فيها ${n} مطلوب تعملهم.`);
+    }
+    if (biggest) summary.push(`أكبر مبلغ اتقرا ${biggest.value} جنيه.`);
+    if (dates.length) summary.push(`وفيها ${dates.length} تاريخ، أولهم ${dates[0]}.`);
+    if (!biggest && !dates.length) summary.push('مفيش أرقام أو تواريخ واضحة اتقرت — يمكن الصورة مش واضحة.');
     summary.push('القراءة دي اتعملت على تليفونك من غير سيرفر، فالأرقام ممكن تكون غلط — راجعها بعينك قبل ما تعتمد عليها.');
 
     return {
@@ -395,7 +432,8 @@ textarea.edit-text{width:100%;font-family:"Amiri",serif;font-size:15.5px;line-he
       actions,
       fields,
       warnings: [],
-      unclear: ['القراءة الأولية دي مش مضمونة ١٠٠٪ — الأرقام والتواريخ تحديداً محتاجة تتأكد منها من الورقة نفسها.'],
+      unclear: ['القراءة الأولية دي مش مضمونة ١٠٠٪ — الأرقام والتواريخ تحديداً محتاجة تتأكد منها من الورقة نفسها.']
+        .concat(type === 'utility_bill' && !dates.length ? ['تاريخ الاستحقاق مش مقروء في الصورة — بص عليه في الورقة.'] : []),
       local: true,
     };
   }
