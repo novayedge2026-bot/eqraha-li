@@ -862,12 +862,17 @@ textarea.edit-text{width:100%;font-family:"Amiri",serif;font-size:15.5px;line-he
     } else {
       newActions.push({ what: 'خلّص الورقة دي قبل الميعاد', when: when || null, priority: 'now' });
     }
-    d.actions = [...newActions, ...(d.actions || [])].slice(0, 8);
+    const rest = (d.actions || []).filter(a => !(amount && a.amount));   // شيل سطر المبلغ القديم الغلط
+    d.actions = [...newActions, ...rest].slice(0, 8);
     const extra = [];
     if (amount) extra.push({ label: 'المبلغ (كتبته بإيدك)', value: amount + ' جنيه', confidence: 'high' });
     if (when) extra.push({ label: 'آخر ميعاد (كتبته بإيدك)', value: when, confidence: 'high' });
     d.fields = [...extra, ...(d.fields || [])].slice(0, 12);
     d.manual = true;
+    if (amount) {
+      const base = String(d.summary_eg || '').replace(/أكبر مبلغ[^.]*\./, '');
+      d.summary_eg = base.trim() + ' المبلغ اللي كتبته: ' + amount + ' جنيه' + (when ? '، والميعاد ' + when : '') + '.';
+    }
     renderResult(d);
     toast('تمام — المطلوب منك اتظبط');
   }
